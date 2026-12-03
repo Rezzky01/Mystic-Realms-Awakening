@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <meta name="theme-color" content="#090d13">
+  <title>MYSTIC REALMS: AWAKENING</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="game"></div>
+  <div id="hud">
+    <header><div class="brand">MYSTIC REALMS <span>AWAKENING</span></div><div id="fps">WEB PROTOTYPE</div></header>
+    <div id="crosshair">+</div>
+    <div id="status">KAMERA BELUM AKTIF</div>
+    <div id="help">Izinkan kamera, posisikan satu tangan di tengah frame, lalu tekan KALIBRASI.</div>
+    <div id="controls">
+      <button id="cameraBtn">AKTIFKAN KAMERA</button>
+      <button id="calibrateBtn" disabled>KALIBRASI TANGAN</button>
+      <button id="touchBtn">MODE SENTUH</button>
+    </div>
+    <div id="touchPad" class="hidden">
+      <div class="touchRow"><button data-move="forward">▲</button></div>
+      <div class="touchRow"><button data-move="left">◀</button><button data-move="back">▼</button><button data-move="right">▶</button></div>
+      <div class="touchRow"><button data-move="lookLeft">↶</button><button data-move="lookRight">↷</button></div>
+    </div>
+    <div id="camBox"><video id="video" playsinline muted></video><canvas id="handCanvas"></canvas><span>PREVIEW KAMERA</span></div>
+    <div id="legend">GERAK: geser tangan kiri/kanan · BESARKAN telapak = maju · KECILKAN telapak = mundur</div>
+  </div>
+  <div id="loading"><div class="loadTitle">MYSTIC REALMS</div><div>Menyiapkan dunia...</div></div>
+  <script type="module" src="main.js"></script>
+</body>
+</html>
