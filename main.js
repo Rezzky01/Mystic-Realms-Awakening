@@ -1,154 +1,26 @@
-import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
-import { FilesetResolver, HandLandmarker, FaceLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm';
-
-const game = document.querySelector('#game');
-const video = document.querySelector('#video');
-const handCanvas = document.querySelector('#handCanvas');
-const handCtx = handCanvas.getContext('2d');
-const statusEl = document.querySelector('#status');
-const helpEl = document.querySelector('#help');
-const loading = document.querySelector('#loading');
-
-let scene, camera, renderer, clock, landmarker, faceLandmarker;
-let cameraStream = null, lastVideoTime = -1, calibrated = false;
-let baseX = 0.5, baseSize = 0.18, smoothX = 0, smoothDepth = 0;
-let faceCalibrated=false, baseHeadYaw=0, basePitch=0, headYaw=0, headPitch=0, mouthOpen=0, faceSeen=false, lastFaceDetect=0, faceStatusTimer=0;
-let armGroups=[], latestFacePoints=null, latestHandPoints=null;
-let touch = {forward:false,back:false,left:false,right:false,lookLeft:false,lookRight:false};
-let mode = 'hand', yaw = 0, pitch = 0;
-const player = new THREE.Group();
-const move = new THREE.Vector3();
-
-function mat(color, roughness=1){return new THREE.MeshStandardMaterial({color,roughness});}
-function addBox(x,y,z,sx,sy,sz,color){const m=new THREE.Mesh(new THREE.BoxGeometry(sx,sy,sz),mat(color));m.position.set(x,y,z);scene.add(m);return m;}
-function initWorld(){
-  scene = new THREE.Scene(); scene.background = new THREE.Color(0x91a9b8); scene.fog = new THREE.Fog(0x91a9b8,18,75);
-  camera = new THREE.PerspectiveCamera(72,innerWidth/innerHeight,.1,120); camera.position.set(0,1.65,0); player.add(camera); scene.add(player);
-  renderer = new THREE.WebGLRenderer({antialias:false,powerPreference:'low-power'}); renderer.domElement.className='webgl'; renderer.setPixelRatio(Math.min(devicePixelRatio,1.5)); renderer.setSize(innerWidth,innerHeight); renderer.shadowMap.enabled=false; renderer.outputColorSpace=THREE.SRGBColorSpace; game.appendChild(renderer.domElement);
-  scene.add(new THREE.HemisphereLight(0xdceaff,0x293523,2.1));
-  const sun = new THREE.DirectionalLight(0xffe4bd,2.2); sun.position.set(-8,16,5); scene.add(sun);
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(180,180),mat(0x40533d)); ground.rotation.x=-Math.PI/2; ground.position.y=-.08; scene.add(ground);
-  const path = new THREE.Mesh(new THREE.PlaneGeometry(7,100),mat(0x75634c)); path.rotation.x=-Math.PI/2; path.position.set(0,-.045,-38); scene.add(path);
-  for(let i=0;i<44;i++){
-    const z=-5-(i*2.0), side=(i%2?1:-1)*(5+(i%4)*1.6), h=3.5+(i%5)*.65;
-    const trunk=new THREE.Mesh(new THREE.CylinderGeometry(.16,.28,h,5),mat(0x493629)); trunk.position.set(side,h/2,z); scene.add(trunk);
-    const crown=new THREE.Mesh(new THREE.ConeGeometry(1.7+(i%3)*.25,3.8,6),mat(i%3===0?0x294a38:0x345a40)); crown.position.set(side,h+1.3,z); scene.add(crown);
-  }
-  for(const x of [-3.2,3.2]){const p=addBox(x,2,-27,.7,4,.8,0x777c80);p.rotation.z=x<0?-.04:.04;}
-  addBox(0,4,-27,7,.7,.9,0x777c80);
-  for(let i=0;i<8;i++){const c=new THREE.Mesh(new THREE.OctahedronGeometry(.35),new THREE.MeshStandardMaterial({color:0x8c75ff,emissive:0x3820a0,emissiveIntensity:1.4}));c.position.set((i%2?1:-1)*(2.8+(i%3)*.5),.5,-9-i*4);scene.add(c);}
-  const armMat=mat(0x8b654e); const sleeveMat=mat(0x302b50);
-  for(const side of [-1,1]){const arm=new THREE.Group();const sleeve=new THREE.Mesh(new THREE.CylinderGeometry(.12,.16,.55,7),sleeveMat);sleeve.rotation.z=side*.28;sleeve.position.set(side*.37,-.32,-.48);arm.add(sleeve);const hand=new THREE.Mesh(new THREE.SphereGeometry(.13,7,6),armMat);hand.position.set(side*.4,-.61,-.55);arm.add(hand);camera.add(arm);armGroups.push(arm);}
-  clock=new THREE.Clock();
-}
-function updateMovement(dt){
-  const speed=4.2; let forward=0, side=0;
-  if(mode==='touch'){forward=(touch.forward?1:0)-(touch.back?1:0);side=(touch.right?1:0)-(touch.left?1:0);}
-  else if(faceCalibrated && faceSeen){forward=mouthOpen>.30?1:0;const targetYaw=THREE.MathUtils.clamp((headYaw-baseHeadYaw)*2.2,-.85,.85);yaw=THREE.MathUtils.damp(yaw,targetYaw,5,dt);}
-  else if(calibrated){side=THREE.MathUtils.clamp((smoothX-baseX)*3.8,-1,1);forward=THREE.MathUtils.clamp(smoothDepth*3.4,-1,1);}
-  const dir=new THREE.Vector3(side,0,-forward); if(dir.length()>1)dir.normalize();
-  dir.applyAxisAngle(new THREE.Vector3(0,1,0),yaw); player.position.addScaledVector(dir,speed*dt);
-  if(mode==='touch'){if(touch.lookLeft)yaw+=dt*1.4;if(touch.lookRight)yaw-=dt*1.4;}
-  player.position.x=THREE.MathUtils.clamp(player.position.x,-28,28); player.position.z=THREE.MathUtils.clamp(player.position.z,-78,8); player.rotation.y=yaw;camera.rotation.x=THREE.MathUtils.clamp(headPitch,-.55,.55);
-}
-function drawLandmarks(points){
-  const w=handCanvas.width=video.videoWidth||320, h=handCanvas.height=video.videoHeight||240; if(!points)return;
-  handCtx.fillStyle='#bda5ff'; for(const p of points){handCtx.beginPath();handCtx.arc(p.x*w,p.y*h,Math.max(2,w*.006),0,Math.PI*2);handCtx.fill();}
-  handCtx.strokeStyle='#bda5ff';handCtx.lineWidth=2;
-  const links=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
-  for(const [a,b] of links){handCtx.beginPath();handCtx.moveTo(points[a].x*w,points[a].y*h);handCtx.lineTo(points[b].x*w,points[b].y*h);handCtx.stroke();}
-}
-function palmMetrics(p){const dx=p[5].x-p[17].x,dy=p[5].y-p[17].y;return {x:(p[0].x+p[5].x+p[17].x)/3,size:Math.hypot(dx,dy)};}
-async function startCamera(){
-  const button=document.querySelector('#cameraBtn');
-  if(button){button.disabled=true;button.textContent='MEMBUKA KAMERA...';}
-  try{
-    if(!window.isSecureContext)throw new Error('Situs belum dianggap aman. Buka melalui HTTPS.');
-    if(!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia!=='function')throw new Error('Browser tidak menyediakan akses kamera. Buka link langsung di Chrome.');
-    if(cameraStream){cameraStream.getTracks().forEach(t=>t.stop());cameraStream=null;}
-    video.pause();video.srcObject=null;video.muted=true;video.playsInline=true;
-    statusEl.textContent='MEMINTA IZIN KAMERA...';
-    try{cameraStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:640},height:{ideal:480}}});}
-    catch(firstError){console.warn('Mencoba pengaturan kamera dasar:',firstError);cameraStream=await navigator.mediaDevices.getUserMedia({audio:false,video:true});}
-    video.srcObject=cameraStream;
-    if(video.readyState<1){
-      await new Promise((resolve,reject)=>{
-        let timer;
-        const cleanup=()=>{clearTimeout(timer);video.removeEventListener('loadedmetadata',ready);video.removeEventListener('error',failed);};
-        const ready=()=>{cleanup();resolve();},failed=()=>{cleanup();reject(new Error('Video gagal membaca kamera.'));};
-        video.addEventListener('loadedmetadata',ready,{once:true});video.addEventListener('error',failed,{once:true});
-        timer=setTimeout(()=>{cleanup();reject(new Error('Kamera tersambung tetapi gambar tidak muncul. Tutup aplikasi lain yang memakai kamera.'));},12000);
-        if(video.readyState>=1)ready();
-      });
-    }
-    await video.play();
-    statusEl.textContent='KAMERA AKTIF · MEMUAT PELACAK...';
-    helpEl.textContent='Kamera sudah menyala. Sedang memuat deteksi wajah dan tangan.';
-  }catch(e){
-    if(cameraStream){cameraStream.getTracks().forEach(t=>t.stop());cameraStream=null;}
-    const reason=({NotAllowedError:'Izin kamera ditolak. Izinkan kamera untuk situs ini di pengaturan situs Chrome.',NotFoundError:'Kamera tidak ditemukan.',NotReadableError:'Kamera sedang dipakai aplikasi lain. Tutup Kamera/WhatsApp/Meet.',OverconstrainedError:'Pengaturan kamera tidak didukung.',SecurityError:'Akses kamera diblokir browser.'})[e.name]||e.message||'Kesalahan tidak diketahui';
-    statusEl.textContent='KAMERA GAGAL DIAKTIFKAN';
-    helpEl.textContent=(e.name||'Error')+': '+reason;
-    console.error('Camera startup error:',e);
-    if(button){button.disabled=false;button.textContent='AKTIFKAN KAMERA';}
-    return;
-  }
-  try{
-    const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
-    faceLandmarker=await FaceLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:'CPU'},runningMode:'VIDEO',numFaces:1,outputFaceBlendshapes:true});
-    statusEl.textContent='KAMERA + DETEKSI WAJAH AKTIF';
-    helpEl.textContent='Hadapkan wajah ke kamera. Tekan KALIBRASI WAJAH saat kepala lurus.';
-  }catch(e){
-    faceLandmarker=null;statusEl.textContent='KAMERA AKTIF · MODEL WAJAH GAGAL';
-    helpEl.textContent='Kamera menyala, tetapi model wajah gagal dimuat: '+e.message+'. Coba jaringan lain.';
-    console.error('Face model error:',e);
-  }
-  try{
-    const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
-    landmarker=await HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:'CPU'},runningMode:'VIDEO',numHands:1});
-  }catch(e){landmarker=null;console.warn('Hand model unavailable:',e);}
-  mode='face';calibrated=false;faceCalibrated=false;
-  document.querySelector('#calibrateBtn').disabled=!faceLandmarker;
-  if(!faceLandmarker)statusEl.textContent='KAMERA AKTIF · DETEKSI WAJAH BELUM SIAP';
-  if(button){button.disabled=false;button.textContent='KAMERA AKTIF';}
-}
-function drawFace(points){
-  const w=handCanvas.width=video.videoWidth||320,h=handCanvas.height=video.videoHeight||240;
-  if(!points)return;
-  const outline=[10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109,10];
-  handCtx.save();handCtx.strokeStyle='#63f5d0';handCtx.lineWidth=Math.max(2,w*.006);handCtx.fillStyle='#63f5d0';
-  handCtx.beginPath();outline.forEach((id,i)=>{const q=points[id];if(!q)return;const x=q.x*w,y=q.y*h;i?handCtx.lineTo(x,y):handCtx.moveTo(x,y);});handCtx.stroke();
-  [1,33,263,61,291,13,14,152].forEach(id=>{const q=points[id];if(q){handCtx.beginPath();handCtx.arc(q.x*w,q.y*h,Math.max(2,w*.009),0,Math.PI*2);handCtx.fill();}});
-  handCtx.restore();
-}
-function detectFace(){
-  if(!faceLandmarker||video.readyState<2)return;
-  const now=performance.now();if(now-lastFaceDetect<75)return;lastFaceDetect=now;
-  const r=faceLandmarker.detectForVideo(video,now),p=r.faceLandmarks?.[0];
-  if(!p){faceSeen=false;mouthOpen=0;if(faceCalibrated&&now-faceStatusTimer>500){statusEl.textContent='WAJAH TIDAK TERDETEKSI · HADAPKAN WAJAH';faceStatusTimer=now;}return;}
-  faceSeen=true;latestFacePoints=p;
-  const nose=p[1],leftEye=p[33],rightEye=p[263],eyeMidX=(leftEye.x+rightEye.x)/2,eyeWidth=Math.max(.001,Math.abs(rightEye.x-leftEye.x));
-  const yawMetric=(nose.x-eyeMidX)/eyeWidth;
-  const eyeMidY=(p[159].y+p[386].y)/2,pitchMetric=(nose.y-eyeMidY)/eyeWidth;
-  if(faceCalibrated){headYaw=THREE.MathUtils.damp(headYaw,yawMetric,.35,.075);headPitch=THREE.MathUtils.clamp((basePitch-pitchMetric)*3.2,-.55,.55);}
-  const cats=r.faceBlendshapes?.[0]?.categories||[],jaw=cats.find(x=>x.categoryName==='jawOpen');mouthOpen=jaw?jaw.score:0;
-  if(now-faceStatusTimer>250){statusEl.textContent=faceCalibrated?(mouthOpen>.30?'WAJAH TERDETEKSI · MAJU':'WAJAH TERDETEKSI · BERHENTI'):'WAJAH TERDETEKSI · TEKAN KALIBRASI WAJAH';faceStatusTimer=now;}
-}
-function detectHand(){
-  if(!landmarker||video.readyState<2)return;
-  if(video.currentTime!==lastVideoTime){lastVideoTime=video.currentTime;const result=landmarker.detectForVideo(video,performance.now());const points=result.landmarks?.[0];latestHandPoints=points||null;
-    if(points){const m=palmMetrics(points);smoothX+=(m.x-smoothX)*.22;const depth=(m.size-baseSize)/Math.max(baseSize,.001);smoothDepth+=(depth-smoothDepth)*.18;
-      if(armGroups.length===2){for(let i=0;i<2;i++){const wrist=points[0];armGroups[i].rotation.x=THREE.MathUtils.clamp((wrist.y-.5)*.7,-.35,.35);armGroups[i].rotation.z=THREE.MathUtils.clamp((wrist.x-.5)*(i===0?-.45:.45),-.3,.3);}}
-      if(!faceCalibrated && mode!=='face')statusEl.textContent='TANGAN TERDETEKSI · TEKAN KALIBRASI';
-    }else{latestHandPoints=null;}
-  }
-}
-function calibrate(){if(!faceLandmarker||video.readyState<2)return;const r=faceLandmarker.detectForVideo(video,performance.now()),p=r.faceLandmarks?.[0];if(!p){statusEl.textContent='WAJAH BELUM TERDETEKSI';helpEl.textContent='Pastikan wajah terlihat utuh, cukup cahaya, lalu coba lagi.';return;}const eyeMidX=(p[33].x+p[263].x)/2,eyeWidth=Math.max(.001,Math.abs(p[263].x-p[33].x));baseHeadYaw=(p[1].x-eyeMidX)/eyeWidth;basePitch=(p[1].y-(p[159].y+p[386].y)/2)/eyeWidth;headYaw=baseHeadYaw;headPitch=0;faceCalibrated=true;calibrated=false;mode='face';statusEl.textContent='KALIBRASI WAJAH SELESAI';helpEl.textContent='Buka mulut untuk maju. Menolehkan kepala kiri/kanan untuk mengarahkan karakter. Mulut tertutup = berhenti. Menunduk/mendongak = pandangan ikut bergerak.';}
-function drawTrackingOverlay(){const w=handCanvas.width=video.videoWidth||320,h=handCanvas.height=video.videoHeight||240;handCtx.clearRect(0,0,w,h);if(latestFacePoints)drawFace(latestFacePoints);if(latestHandPoints)drawLandmarks(latestHandPoints);}
-function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.04);detectHand();detectFace();drawTrackingOverlay();updateMovement(dt);renderer.render(scene,camera);document.querySelector('#fps').textContent=`${Math.round(1/Math.max(dt,.001))} FPS · MOBILE`;}
-document.querySelector('#cameraBtn').addEventListener('click',startCamera);
-document.querySelector('#calibrateBtn').addEventListener('click',calibrate);
-document.querySelector('#touchBtn').addEventListener('click',()=>{mode='touch';calibrated=false;document.querySelector('#touchPad').classList.remove('hidden');faceCalibrated=false;statusEl.textContent='MODE SENTUH AKTIF';helpEl.textContent='Gunakan tombol arah di kiri bawah untuk bergerak dan ↶ ↷ untuk melihat.';});
-document.querySelectorAll('[data-move]').forEach(b=>{const key=b.dataset.move;const on=e=>{e.preventDefault();touch[key]=true;};const off=e=>{e.preventDefault();touch[key]=false;};b.addEventListener('pointerdown',on);b.addEventListener('pointerup',off);b.addEventListener('pointercancel',off);b.addEventListener('pointerleave',off);});
-addEventListener('resize',()=>{if(!camera||!renderer)return;camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
-initWorld();animate();loading.style.display='none';
+(()=>{'use strict';const c=document.querySelector('#game'),g=c.getContext('webgl',{antialias:true});if(!g){document.querySelector('#title').innerHTML='<h2>WebGL tidak tersedia</h2>';return}
+const V='attribute vec3 p;uniform mat4 m;uniform vec3 col;varying vec3 v;void main(){gl_Position=m*vec4(p,1.);v=col;}';
+const F='precision mediump float;varying vec3 v;void main(){gl_FragColor=vec4(v,1.);}';
+function sh(t,s){let a=g.createShader(t);g.shaderSource(a,s);g.compileShader(a);if(!g.getShaderParameter(a,g.COMPILE_STATUS))throw Error(g.getShaderInfoLog(a));return a}
+let pr=g.createProgram();g.attachShader(pr,sh(g.VERTEX_SHADER,V));g.attachShader(pr,sh(g.FRAGMENT_SHADER,F));g.linkProgram(pr);g.useProgram(pr);
+let v=[];const faces=[[[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]],[[1,-1,-1],[-1,-1,-1],[-1,1,-1],[1,1,-1]],[[-1,1,1],[1,1,1],[1,1,-1],[-1,1,-1]],[[-1,-1,-1],[1,-1,-1],[1,-1,1],[-1,-1,1]],[[-1,-1,-1],[-1,-1,1],[-1,1,1],[-1,1,-1]],[[1,-1,1],[1,-1,-1],[1,1,-1],[1,1,1]]];for(let f of faces)v.push(...f[0],...f[1],...f[2],...f[0],...f[2],...f[3]);let b=g.createBuffer();g.bindBuffer(g.ARRAY_BUFFER,b);g.bufferData(g.ARRAY_BUFFER,new Float32Array(v.flat()),g.STATIC_DRAW);let at=g.getAttribLocation(pr,'p');g.enableVertexAttribArray(at);g.vertexAttribPointer(at,3,g.FLOAT,false,0,0);let ml=g.getUniformLocation(pr,'m'),cl=g.getUniformLocation(pr,'col');
+const mul=(a,b)=>{let o=new Float32Array(16);for(let x=0;x<4;x++)for(let y=0;y<4;y++)o[x*4+y]=a[y]*b[x*4]+a[4+y]*b[x*4+1]+a[8+y]*b[x*4+2]+a[12+y]*b[x*4+3];return o};
+const sub=(a,b)=>a.map((n,i)=>n-b[i]),dot=(a,b)=>a.reduce((s,n,i)=>s+n*b[i],0),cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],unit=a=>{let l=Math.hypot(...a)||1;return a.map(n=>n/l)};
+function persp(){let f=1/Math.tan(.5),a=c.width/c.height,n=.1,z=100,o=new Float32Array(16);o[0]=f/a;o[5]=f;o[10]=(z+n)/(n-z);o[11]=-1;o[14]=2*z*n/(n-z);return o}
+function view(e,t){let z=unit(sub(e,t)),x=unit(cross([0,1,0],z)),y=cross(z,x),o=new Float32Array(16);o[0]=x[0];o[1]=y[0];o[2]=z[0];o[4]=x[1];o[5]=y[1];o[6]=z[1];o[8]=x[2];o[9]=y[2];o[10]=z[2];o[12]=-dot(x,e);o[13]=-dot(y,e);o[14]=-dot(z,e);o[15]=1;return o}
+function model(x,y,z,sx,sy,sz){let o=new Float32Array(16);o[0]=sx;o[5]=sy;o[10]=sz;o[12]=x;o[13]=y;o[14]=z;o[15]=1;return o}
+function draw(m,col,vp){g.uniformMatrix4fv(ml,false,mul(vp,m));g.uniform3fv(cl,col);g.drawArrays(g.TRIANGLES,0,36)}
+let P={x:0,z:4,yaw:0,hp:100},E=[],S=[],Q=[],ess=0,kills=0,active=false,paused=false,last=0,fire=0,dash=0,mv={x:0,y:0},pointer=null,keys={};
+function resize(){let d=Math.min(devicePixelRatio||1,window.patch?.quality==='low'?.75:1.4);c.width=innerWidth*d;c.height=innerHeight*d;g.viewport(0,0,c.width,c.height)}addEventListener('resize',resize);resize();
+function spawn(){E=[];for(let i=0;i<5;i++){let a=i*1.256+.4,r=9+i%2*3;E.push({x:Math.sin(a)*r,z:-Math.cos(a)*r,hp:3})}}
+function render(){g.enable(g.DEPTH_TEST);g.clearColor(.035,.025,.085,1);g.clear(g.COLOR_BUFFER_BIT|g.DEPTH_BUFFER_BIT);let eye=[P.x+Math.sin(P.yaw)*5,4.1,P.z+Math.cos(P.yaw)*5],vp=mul(persp(),view(eye,[P.x,1,P.z]));draw(model(0,-.2,0,30,.15,30),[.12,.1,.2],vp);for(let i=-12;i<=12;i++){draw(model(i*.9,-.01,0,.018,.01,26),[.22,.17,.32],vp);draw(model(0,-.01,i*.9,26,.01,.018),[.22,.17,.32],vp)}for(let i=0;i<18;i++){let a=i*2.4,r=15+i%3*2,x=Math.sin(a)*r,z=Math.cos(a)*r;draw(model(x,1,z,.35,1,.35),[.1,.27,.2],vp);draw(model(x,2.3,z,.95,.95,.95),[.12,.4,.27],vp)}draw(model(P.x,.65,P.z,.42,.75,.38),[.43,.28,.8],vp);draw(model(P.x,1.55,P.z,.3,.3,.3),[.83,.73,.96],vp);for(let e of E){draw(model(e.x,.65,e.z,.48,.7,.42),[.36,.12,.23],vp);draw(model(e.x,1.45,e.z,.34,.32,.34),[.8,.22,.4],vp)}for(let s of S)draw(model(s.x,1.2,s.z,.16,.16,.16),[.48,.78,1],vp);for(let q of Q)draw(model(q.x,q.y,q.z,q.s,q.s,q.s),[.7,.48,1],vp)}
+function cast(){if(!active||paused||fire>0)return;fire=.28;S.push({x:P.x,z:P.z,dx:-Math.sin(P.yaw),dz:-Math.cos(P.yaw),life:1.5})}
+function dashNow(){if(!active||paused||dash>0)return;dash=.7;P.x-=Math.sin(P.yaw)*1.6;P.z-=Math.cos(P.yaw)*1.6}
+function pause(){if(!active)return;paused=!paused;document.querySelector('#pauseScreen').classList.toggle('hidden',!paused);if(!paused)last=performance.now()}
+function start(){document.querySelectorAll('.screen').forEach(x=>x.classList.add('hidden'));document.querySelector('#hud').classList.remove('hidden');document.querySelector('#stick').style.display='flex';P={x:0,z:4,yaw:0,hp:100};ess=0;kills=0;S=[];Q=[];spawn();active=true;paused=false;last=performance.now();requestAnimationFrame(loop)}
+function end(win){active=false;document.querySelector('#hud').classList.add('hidden');document.querySelector('#stick').style.display='none';document.querySelector('#endTitle').textContent=win?'VICTORY':'FALLEN';document.querySelector('#endText').textContent=win?'Lembah terselamat. Essence: '+ess:'Kekuatanmu habis. Coba lagi.';document.querySelector('#endScreen').classList.remove('hidden')}
+function loop(t){if(!active)return;requestAnimationFrame(loop);let dt=Math.min((t-last)/1000,.04);last=t;if(paused){render();return}fire=Math.max(0,fire-dt);dash=Math.max(0,dash-dt);let x=mv.x+(keys.KeyD?1:0)-(keys.KeyA?1:0),y=mv.y+(keys.KeyS?1:0)-(keys.KeyW?1:0);let pads=navigator.getGamepads?.()||[];for(let p of pads)if(p?.mapping==='standard'){if(Math.hypot(p.axes[0],p.axes[1])>.15){x=p.axes[0];y=p.axes[1]}P.yaw+=(Math.abs(p.axes[2])>.15?p.axes[2]*2*dt:0);if(p.buttons[0]?.pressed)cast();if(p.buttons[1]?.pressed)dashNow();if(p.buttons[9]?.pressed&&!loop.pp){pause();loop.pp=true}if(!p.buttons[9]?.pressed)loop.pp=false}let l=Math.hypot(x,y);if(l>1){x/=l;y/=l}let sp=dash>0?10:4;P.x+=(x*Math.cos(P.yaw)-y*Math.sin(P.yaw))*sp*dt;P.z+=(y*Math.cos(P.yaw)+x*Math.sin(P.yaw))*sp*dt;for(let e of E){let dx=P.x-e.x,dz=P.z-e.z,d=Math.hypot(dx,dz)||1;e.x+=dx/d*.7*dt;e.z+=dz/d*.7*dt;if(d<1.15){P.hp-=dt*12;if(P.hp<=0){end(false);return}}}for(let s of S){s.x+=s.dx*13*dt;s.z+=s.dz*13*dt;s.life-=dt;for(let e of E)if(e.hp>0&&Math.hypot(s.x-e.x,s.z-e.z)<.85){e.hp--;s.life=0;if(e.hp<=0){kills++;ess+=10;for(let i=0;i<6;i++)Q.push({x:e.x,y:1,z:e.z,s:.07+Math.random()*.07,life:.5})}}}S=S.filter(s=>s.life>0);for(let q of Q)q.life-=dt;Q=Q.filter(q=>q.life>0);E=E.filter(e=>e.hp>0);document.querySelector('#health').textContent=Math.ceil(P.hp);document.querySelector('#essence').textContent=ess;document.querySelector('#progress').style.width=kills/5*100+'%';document.querySelector('#quest').textContent='Kalahkan '+(5-kills)+' Corrupted Wraith';if(kills>=5){end(true);return}render()}
+addEventListener('keydown',e=>{keys[e.code]=true;if(e.code==='Escape'){pause();e.preventDefault()}if(e.code==='Space'){dashNow();e.preventDefault()}});addEventListener('keyup',e=>keys[e.code]=false);c.addEventListener('click',()=>{if(active&&!paused)cast()});c.addEventListener('pointerdown',e=>{if(e.pointerType==='mouse')pointer=e.clientX});c.addEventListener('pointermove',e=>{if(pointer!==null&&e.pointerType==='mouse'){P.yaw+=(e.clientX-pointer)*.004;pointer=e.clientX}});c.addEventListener('pointerup',()=>pointer=null);let touchLook=null;c.addEventListener('touchstart',e=>{if(e.touches.length===1)touchLook={x:e.touches[0].clientX}},{passive:true});c.addEventListener('touchmove',e=>{if(touchLook&&e.touches.length===1){let tx=e.touches[0].clientX;P.yaw+=(tx-touchLook.x)*.007;touchLook.x=tx}},{passive:true});c.addEventListener('touchend',()=>touchLook=null);
+let stick=document.querySelector('#stick'),knob=stick.querySelector('i'),sid=null;stick.addEventListener('pointerdown',e=>{sid=e.pointerId;stick.setPointerCapture(sid);stickMove(e)});stick.addEventListener('pointermove',e=>{if(e.pointerId===sid)stickMove(e)});function stickMove(e){let r=stick.getBoundingClientRect(),dx=e.clientX-r.left-r.width/2,dy=e.clientY-r.top-r.height/2,l=Math.hypot(dx,dy);mv={x:dx/(l||1)*Math.min(1,l/40),y:dy/(l||1)*Math.min(1,l/40)};knob.style.transform='translate('+mv.x*30+'px,'+mv.y*30+'px)'}function stopStick(){sid=null;mv={x:0,y:0};knob.style.transform=''}stick.addEventListener('pointerup',stopStick);stick.addEventListener('pointercancel',stopStick);
+document.querySelector('#start').onclick=start;document.querySelector('#restart').onclick=start;document.querySelector('#again').onclick=start;document.querySelector('#pause').onclick=pause;document.querySelector('#resume').onclick=pause;document.querySelector('#cast').onpointerdown=e=>{e.preventDefault();cast()};document.querySelector('#dash').onpointerdown=e=>{e.preventDefault();dashNow()};render();
+})();
