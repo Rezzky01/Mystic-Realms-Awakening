@@ -60,19 +60,37 @@ function drawLandmarks(points){
 }
 function palmMetrics(p){const dx=p[5].x-p[17].x,dy=p[5].y-p[17].y;return {x:(p[0].x+p[5].x+p[17].x)/3,size:Math.hypot(dx,dy)};}
 async function startCamera(){
+  const button=document.querySelector('#cameraBtn');
+  if(button){button.disabled=true;button.textContent='MEMBUKA KAMERA...';}
   try{
-    if(!navigator.mediaDevices?.getUserMedia)throw new Error('Akses kamera tidak tersedia. Pastikan situs dibuka lewat HTTPS dan gunakan Chrome.');
-    statusEl.textContent='MEMBUKA KAMERA...';
-    cameraStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'user'},width:{ideal:480},height:{ideal:360},frameRate:{ideal:24,max:30}}});
+    if(!window.isSecureContext)throw new Error('Situs belum dianggap aman. Buka melalui HTTPS.');
+    if(!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia!=='function')throw new Error('Browser tidak menyediakan akses kamera. Buka link langsung di Chrome.');
+    if(cameraStream){cameraStream.getTracks().forEach(t=>t.stop());cameraStream=null;}
+    video.pause();video.srcObject=null;video.muted=true;video.playsInline=true;
+    statusEl.textContent='MEMINTA IZIN KAMERA...';
+    try{cameraStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:640},height:{ideal:480}}});}
+    catch(firstError){console.warn('Mencoba pengaturan kamera dasar:',firstError);cameraStream=await navigator.mediaDevices.getUserMedia({audio:false,video:true});}
     video.srcObject=cameraStream;
-    await new Promise((resolve,reject)=>{video.onloadedmetadata=resolve;video.onerror=()=>reject(new Error('Video kamera gagal dimuat'));setTimeout(()=>reject(new Error('Kamera terlalu lama merespons')),10000);});
+    if(video.readyState<1){
+      await new Promise((resolve,reject)=>{
+        let timer;
+        const cleanup=()=>{clearTimeout(timer);video.removeEventListener('loadedmetadata',ready);video.removeEventListener('error',failed);};
+        const ready=()=>{cleanup();resolve();},failed=()=>{cleanup();reject(new Error('Video gagal membaca kamera.'));};
+        video.addEventListener('loadedmetadata',ready,{once:true});video.addEventListener('error',failed,{once:true});
+        timer=setTimeout(()=>{cleanup();reject(new Error('Kamera tersambung tetapi gambar tidak muncul. Tutup aplikasi lain yang memakai kamera.'));},12000);
+        if(video.readyState>=1)ready();
+      });
+    }
     await video.play();
     statusEl.textContent='KAMERA AKTIF · MEMUAT PELACAK...';
-    helpEl.textContent='Kamera sudah aktif. Sedang memuat sistem deteksi wajah dan tangan.';
+    helpEl.textContent='Kamera sudah menyala. Sedang memuat deteksi wajah dan tangan.';
   }catch(e){
+    if(cameraStream){cameraStream.getTracks().forEach(t=>t.stop());cameraStream=null;}
+    const reason=({NotAllowedError:'Izin kamera ditolak. Izinkan kamera untuk situs ini di pengaturan situs Chrome.',NotFoundError:'Kamera tidak ditemukan.',NotReadableError:'Kamera sedang dipakai aplikasi lain. Tutup Kamera/WhatsApp/Meet.',OverconstrainedError:'Pengaturan kamera tidak didukung.',SecurityError:'Akses kamera diblokir browser.'})[e.name]||e.message||'Kesalahan tidak diketahui';
     statusEl.textContent='KAMERA GAGAL DIAKTIFKAN';
-    helpEl.textContent=(e.name||'Error')+': '+e.message;
-    console.error('Camera error:',e);
+    helpEl.textContent=(e.name||'Error')+': '+reason;
+    console.error('Camera startup error:',e);
+    if(button){button.disabled=false;button.textContent='AKTIFKAN KAMERA';}
     return;
   }
   try{
@@ -81,9 +99,8 @@ async function startCamera(){
     statusEl.textContent='KAMERA + DETEKSI WAJAH AKTIF';
     helpEl.textContent='Hadapkan wajah ke kamera. Tekan KALIBRASI WAJAH saat kepala lurus.';
   }catch(e){
-    faceLandmarker=null;
-    statusEl.textContent='KAMERA AKTIF · MODEL WAJAH GAGAL';
-    helpEl.textContent='Kamera menyala, tetapi model wajah gagal dimuat: '+e.message+'. Muat ulang halaman dan coba jaringan lain.';
+    faceLandmarker=null;statusEl.textContent='KAMERA AKTIF · MODEL WAJAH GAGAL';
+    helpEl.textContent='Kamera menyala, tetapi model wajah gagal dimuat: '+e.message+'. Coba jaringan lain.';
     console.error('Face model error:',e);
   }
   try{
@@ -92,7 +109,8 @@ async function startCamera(){
   }catch(e){landmarker=null;console.warn('Hand model unavailable:',e);}
   mode='face';calibrated=false;faceCalibrated=false;
   document.querySelector('#calibrateBtn').disabled=!faceLandmarker;
-  if(!faceLandmarker){statusEl.textContent='KAMERA AKTIF · DETEKSI WAJAH BELUM SIAP';}
+  if(!faceLandmarker)statusEl.textContent='KAMERA AKTIF · DETEKSI WAJAH BELUM SIAP';
+  if(button){button.disabled=false;button.textContent='KAMERA AKTIF';}
 }
 function drawFace(points){
   const w=handCanvas.width=video.videoWidth||320,h=handCanvas.height=video.videoHeight||240;
