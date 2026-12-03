@@ -12,7 +12,7 @@ const loading = document.querySelector('#loading');
 let scene, camera, renderer, clock, landmarker, faceLandmarker;
 let cameraStream = null, lastVideoTime = -1, calibrated = false;
 let baseX = 0.5, baseSize = 0.18, smoothX = 0, smoothDepth = 0;
-let faceCalibrated=false, baseGaze=0, basePitch=0, gazeX=0, headPitch=0, mouthOpen=0, faceSeen=false;
+let faceCalibrated=false, baseHeadYaw=0, basePitch=0, headYaw=0, headPitch=0, mouthOpen=0, faceSeen=false, lastFaceDetect=0, faceStatusTimer=0;
 let armGroups=[];
 let touch = {forward:false,back:false,left:false,right:false,lookLeft:false,lookRight:false};
 let mode = 'hand', yaw = 0, pitch = 0;
@@ -44,12 +44,12 @@ function initWorld(){
 function updateMovement(dt){
   const speed=4.2; let forward=0, side=0;
   if(mode==='touch'){forward=(touch.forward?1:0)-(touch.back?1:0);side=(touch.right?1:0)-(touch.left?1:0);}
-  else if(faceCalibrated && faceSeen){forward=mouthOpen>.34?1:0;side=mouthOpen>.34?THREE.MathUtils.clamp((gazeX-baseGaze)*5.5,-1,1):0;}
+  else if(faceCalibrated && faceSeen){forward=mouthOpen>.30?1:0;const targetYaw=THREE.MathUtils.clamp((headYaw-baseHeadYaw)*2.2,-.85,.85);yaw=THREE.MathUtils.damp(yaw,targetYaw,5,dt);}
   else if(calibrated){side=THREE.MathUtils.clamp((smoothX-baseX)*3.8,-1,1);forward=THREE.MathUtils.clamp(smoothDepth*3.4,-1,1);}
   const dir=new THREE.Vector3(side,0,-forward); if(dir.length()>1)dir.normalize();
   dir.applyAxisAngle(new THREE.Vector3(0,1,0),yaw); player.position.addScaledVector(dir,speed*dt);
   if(mode==='touch'){if(touch.lookLeft)yaw+=dt*1.4;if(touch.lookRight)yaw-=dt*1.4;}
-  player.position.x=THREE.MathUtils.clamp(player.position.x,-28,28); player.position.z=THREE.MathUtils.clamp(player.position.z,-78,8); player.rotation.y=yaw;camera.rotation.x=THREE.MathUtils.clamp(headPitch,-.48,.48);
+  player.position.x=THREE.MathUtils.clamp(player.position.x,-28,28); player.position.z=THREE.MathUtils.clamp(player.position.z,-78,8); player.rotation.y=yaw;camera.rotation.x=THREE.MathUtils.clamp(headPitch,-.55,.55);
 }
 function drawLandmarks(points){
   const w=handCanvas.width=video.videoWidth||320, h=handCanvas.height=video.videoHeight||240; handCtx.clearRect(0,0,w,h); if(!points)return;
@@ -71,30 +71,38 @@ async function startCamera(){
     helpEl.textContent='Hadapkan wajah ke kamera lalu tekan KALIBRASI. Buka mulut untuk maju; lirik kiri/kanan untuk mengarahkan gerak.';
   }catch(e){statusEl.textContent='KAMERA GAGAL DIAKTIFKAN';helpEl.textContent=e.message+' · Coba Mode Sentuh.';console.error(e);}
 }
+function drawFace(points){
+  const w=handCanvas.width=video.videoWidth||320,h=handCanvas.height=video.videoHeight||240;
+  if(!points)return;
+  const outline=[10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109,10];
+  handCtx.save();handCtx.strokeStyle='#63f5d0';handCtx.lineWidth=Math.max(2,w*.006);handCtx.fillStyle='#63f5d0';
+  handCtx.beginPath();outline.forEach((id,i)=>{const q=points[id];if(!q)return;const x=q.x*w,y=q.y*h;i?handCtx.lineTo(x,y):handCtx.moveTo(x,y);});handCtx.stroke();
+  [1,33,263,61,291,13,14,152].forEach(id=>{const q=points[id];if(q){handCtx.beginPath();handCtx.arc(q.x*w,q.y*h,Math.max(2,w*.009),0,Math.PI*2);handCtx.fill();}});
+  handCtx.restore();
+}
 function detectFace(){
   if(!faceLandmarker||video.readyState<2)return;
-  const r=faceLandmarker.detectForVideo(video,performance.now()); const p=r.faceLandmarks?.[0];
-  if(!p){faceSeen=false;mouthOpen=0;return;} faceSeen=true;
-  const eyeL=p[33], eyeR=p[263], irisL=p[468], irisR=p[473], nose=p[1];
-  if(!eyeL||!eyeR||!irisL||!irisR||!nose)return;
-  const left=(irisL.x-(p[33].x+p[133].x)/2)/Math.max(.001,Math.abs(p[133].x-p[33].x));
-  const right=(irisR.x-(p[362].x+p[263].x)/2)/Math.max(.001,Math.abs(p[263].x-p[362].x));
-  gazeX=(left+right)/2;
-  const eyeMid=(p[159].y+p[386].y)/2; const pitch=(nose.y-eyeMid);
-  headPitch=faceCalibrated?THREE.MathUtils.clamp((basePitch-pitch)*5.0,-.48,.48):0;
-  const cats=r.faceBlendshapes?.[0]?.categories||[]; const jaw=cats.find(x=>x.categoryName==='jawOpen'); mouthOpen=jaw?jaw.score:0;
-  if(faceCalibrated)statusEl.textContent=mouthOpen>.34?'WAJAH AKTIF · MAJU':'WAJAH AKTIF · BERHENTI';
+  const now=performance.now();if(now-lastFaceDetect<75)return;lastFaceDetect=now;
+  const r=faceLandmarker.detectForVideo(video,now),p=r.faceLandmarks?.[0];
+  if(!p){faceSeen=false;mouthOpen=0;if(faceCalibrated&&now-faceStatusTimer>500){statusEl.textContent='WAJAH TIDAK TERDETEKSI · HADAPKAN WAJAH';faceStatusTimer=now;}return;}
+  faceSeen=true;drawFace(p);
+  const nose=p[1],leftEye=p[33],rightEye=p[263],eyeMidX=(leftEye.x+rightEye.x)/2,eyeWidth=Math.max(.001,Math.abs(rightEye.x-leftEye.x));
+  const yawMetric=(nose.x-eyeMidX)/eyeWidth;
+  const eyeMidY=(p[159].y+p[386].y)/2,pitchMetric=(nose.y-eyeMidY)/eyeWidth;
+  if(faceCalibrated){headYaw=THREE.MathUtils.damp(headYaw,yawMetric,.35,.075);headPitch=THREE.MathUtils.clamp((basePitch-pitchMetric)*3.2,-.55,.55);}
+  const cats=r.faceBlendshapes?.[0]?.categories||[],jaw=cats.find(x=>x.categoryName==='jawOpen');mouthOpen=jaw?jaw.score:0;
+  if(now-faceStatusTimer>250){statusEl.textContent=faceCalibrated?(mouthOpen>.30?'WAJAH TERDETEKSI · MAJU':'WAJAH TERDETEKSI · BERHENTI'):'WAJAH TERDETEKSI · TEKAN KALIBRASI WAJAH';faceStatusTimer=now;}
 }
 function detectHand(){
   if(!landmarker||video.readyState<2)return;
   if(video.currentTime!==lastVideoTime){lastVideoTime=video.currentTime;const result=landmarker.detectForVideo(video,performance.now());const points=result.landmarks?.[0];drawLandmarks(points);
     if(points){const m=palmMetrics(points);smoothX+=(m.x-smoothX)*.22;const depth=(m.size-baseSize)/Math.max(baseSize,.001);smoothDepth+=(depth-smoothDepth)*.18;
       if(armGroups.length===2){for(let i=0;i<2;i++){const wrist=points[0];armGroups[i].rotation.x=THREE.MathUtils.clamp((wrist.y-.5)*.7,-.35,.35);armGroups[i].rotation.z=THREE.MathUtils.clamp((wrist.x-.5)*(i===0?-.45:.45),-.3,.3);}}
-      if(!calibrated)statusEl.textContent='TANGAN TERDETEKSI · TEKAN KALIBRASI';else statusEl.textContent=`TRACKING AKTIF · ${Math.round(m.x*100)}%`;
-    }else{handCtx.clearRect(0,0,handCanvas.width,handCanvas.height);statusEl.textContent='TANGAN TIDAK TERLIHAT';}
+      if(!faceCalibrated && mode!=='face')statusEl.textContent='TANGAN TERDETEKSI · TEKAN KALIBRASI';
+    }else{if(!faceSeen)handCtx.clearRect(0,0,handCanvas.width,handCanvas.height);}
   }
 }
-function calibrate(){if(!faceLandmarker||video.readyState<2)return;const r=faceLandmarker.detectForVideo(video,performance.now()),p=r.faceLandmarks?.[0];if(!p){statusEl.textContent='WAJAH BELUM TERDETEKSI';helpEl.textContent='Posisikan wajah menghadap kamera dan coba lagi.';return;}const cats=r.faceBlendshapes?.[0]?.categories||[];const jaw=cats.find(x=>x.categoryName==='jawOpen');baseGaze=((p[468].x-(p[33].x+p[133].x)/2)/Math.max(.001,Math.abs(p[133].x-p[33].x))+(p[473].x-(p[362].x+p[263].x)/2)/Math.max(.001,Math.abs(p[263].x-p[362].x)))/2;basePitch=p[1].y-(p[159].y+p[386].y)/2;gazeX=baseGaze;headPitch=0;mouthOpen=jaw?.score||0;faceCalibrated=true;calibrated=false;statusEl.textContent='KALIBRASI WAJAH SELESAI';helpEl.textContent='Buka mulut untuk maju. Sambil mulut terbuka, lirik kiri/kanan untuk belok. Tutup mulut untuk berhenti. Anggukkan kepala untuk menggerakkan pandangan.';}
+function calibrate(){if(!faceLandmarker||video.readyState<2)return;const r=faceLandmarker.detectForVideo(video,performance.now()),p=r.faceLandmarks?.[0];if(!p){statusEl.textContent='WAJAH BELUM TERDETEKSI';helpEl.textContent='Pastikan wajah terlihat utuh, cukup cahaya, lalu coba lagi.';return;}const eyeMidX=(p[33].x+p[263].x)/2,eyeWidth=Math.max(.001,Math.abs(p[263].x-p[33].x));baseHeadYaw=(p[1].x-eyeMidX)/eyeWidth;basePitch=(p[1].y-(p[159].y+p[386].y)/2)/eyeWidth;headYaw=baseHeadYaw;headPitch=0;faceCalibrated=true;calibrated=false;mode='face';statusEl.textContent='KALIBRASI WAJAH SELESAI';helpEl.textContent='Buka mulut untuk maju. Menolehkan kepala kiri/kanan untuk mengarahkan karakter. Mulut tertutup = berhenti. Menunduk/mendongak = pandangan ikut bergerak.';}
 function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.04);detectHand();detectFace();updateMovement(dt);renderer.render(scene,camera);document.querySelector('#fps').textContent=`${Math.round(1/Math.max(dt,.001))} FPS · MOBILE`;}
 document.querySelector('#cameraBtn').addEventListener('click',startCamera);
 document.querySelector('#calibrateBtn').addEventListener('click',calibrate);
