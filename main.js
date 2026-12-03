@@ -1,5 +1,5 @@
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
-import { FilesetResolver, HandLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm';
+import { FilesetResolver, HandLandmarker, FaceLandmarker } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/+esm';
 
 const game = document.querySelector('#game');
 const video = document.querySelector('#video');
@@ -9,9 +9,11 @@ const statusEl = document.querySelector('#status');
 const helpEl = document.querySelector('#help');
 const loading = document.querySelector('#loading');
 
-let scene, camera, renderer, clock, landmarker;
+let scene, camera, renderer, clock, landmarker, faceLandmarker;
 let cameraStream = null, lastVideoTime = -1, calibrated = false;
 let baseX = 0.5, baseSize = 0.18, smoothX = 0, smoothDepth = 0;
+let faceCalibrated=false, baseGaze=0, basePitch=0, gazeX=0, headPitch=0, mouthOpen=0, faceSeen=false;
+let armGroups=[];
 let touch = {forward:false,back:false,left:false,right:false,lookLeft:false,lookRight:false};
 let mode = 'hand', yaw = 0, pitch = 0;
 const player = new THREE.Group();
@@ -36,17 +38,18 @@ function initWorld(){
   addBox(0,4,-27,7,.7,.9,0x777c80);
   for(let i=0;i<8;i++){const c=new THREE.Mesh(new THREE.OctahedronGeometry(.35),new THREE.MeshStandardMaterial({color:0x8c75ff,emissive:0x3820a0,emissiveIntensity:1.4}));c.position.set((i%2?1:-1)*(2.8+(i%3)*.5),.5,-9-i*4);scene.add(c);}
   const armMat=mat(0x8b654e); const sleeveMat=mat(0x302b50);
-  for(const side of [-1,1]){const arm=new THREE.Group();const sleeve=new THREE.Mesh(new THREE.CylinderGeometry(.12,.16,.55,7),sleeveMat);sleeve.rotation.z=side*.28;sleeve.position.set(side*.37,-.32,-.48);arm.add(sleeve);const hand=new THREE.Mesh(new THREE.SphereGeometry(.13,7,6),armMat);hand.position.set(side*.4,-.61,-.55);arm.add(hand);camera.add(arm);}
+  for(const side of [-1,1]){const arm=new THREE.Group();const sleeve=new THREE.Mesh(new THREE.CylinderGeometry(.12,.16,.55,7),sleeveMat);sleeve.rotation.z=side*.28;sleeve.position.set(side*.37,-.32,-.48);arm.add(sleeve);const hand=new THREE.Mesh(new THREE.SphereGeometry(.13,7,6),armMat);hand.position.set(side*.4,-.61,-.55);arm.add(hand);camera.add(arm);armGroups.push(arm);}
   clock=new THREE.Clock();
 }
 function updateMovement(dt){
   const speed=4.2; let forward=0, side=0;
   if(mode==='touch'){forward=(touch.forward?1:0)-(touch.back?1:0);side=(touch.right?1:0)-(touch.left?1:0);}
+  else if(faceCalibrated && faceSeen){forward=mouthOpen>.34?1:0;side=mouthOpen>.34?THREE.MathUtils.clamp((gazeX-baseGaze)*5.5,-1,1):0;}
   else if(calibrated){side=THREE.MathUtils.clamp((smoothX-baseX)*3.8,-1,1);forward=THREE.MathUtils.clamp(smoothDepth*3.4,-1,1);}
   const dir=new THREE.Vector3(side,0,-forward); if(dir.length()>1)dir.normalize();
   dir.applyAxisAngle(new THREE.Vector3(0,1,0),yaw); player.position.addScaledVector(dir,speed*dt);
   if(mode==='touch'){if(touch.lookLeft)yaw+=dt*1.4;if(touch.lookRight)yaw-=dt*1.4;}
-  player.position.x=THREE.MathUtils.clamp(player.position.x,-28,28); player.position.z=THREE.MathUtils.clamp(player.position.z,-78,8); player.rotation.y=yaw;
+  player.position.x=THREE.MathUtils.clamp(player.position.x,-28,28); player.position.z=THREE.MathUtils.clamp(player.position.z,-78,8); player.rotation.y=yaw;camera.rotation.x=THREE.MathUtils.clamp(headPitch,-.48,.48);
 }
 function drawLandmarks(points){
   const w=handCanvas.width=video.videoWidth||320, h=handCanvas.height=video.videoHeight||240; handCtx.clearRect(0,0,w,h); if(!points)return;
@@ -63,23 +66,39 @@ async function startCamera(){
     cameraStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:640},height:{ideal:480}}}); video.srcObject=cameraStream; await video.play();
     const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
     landmarker=await HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:'CPU'},runningMode:'VIDEO',numHands:1});
-    mode='hand'; calibrated=false; document.querySelector('#calibrateBtn').disabled=false; statusEl.textContent='KAMERA AKTIF · TUNJUKKAN TANGAN';
-    helpEl.textContent='Letakkan satu tangan di tengah preview. Jaga telapak menghadap kamera dan pencahayaan cukup.';
+    faceLandmarker=await FaceLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:'CPU'},runningMode:'VIDEO',numFaces:1,outputFaceBlendshapes:true});
+    mode='face'; calibrated=false; faceCalibrated=false; document.querySelector('#calibrateBtn').disabled=false; statusEl.textContent='KAMERA AKTIF · HADAP KE KAMERA';
+    helpEl.textContent='Hadapkan wajah ke kamera lalu tekan KALIBRASI. Buka mulut untuk maju; lirik kiri/kanan untuk mengarahkan gerak.';
   }catch(e){statusEl.textContent='KAMERA GAGAL DIAKTIFKAN';helpEl.textContent=e.message+' · Coba Mode Sentuh.';console.error(e);}
+}
+function detectFace(){
+  if(!faceLandmarker||video.readyState<2)return;
+  const r=faceLandmarker.detectForVideo(video,performance.now()); const p=r.faceLandmarks?.[0];
+  if(!p){faceSeen=false;mouthOpen=0;return;} faceSeen=true;
+  const eyeL=p[33], eyeR=p[263], irisL=p[468], irisR=p[473], nose=p[1];
+  if(!eyeL||!eyeR||!irisL||!irisR||!nose)return;
+  const left=(irisL.x-(p[33].x+p[133].x)/2)/Math.max(.001,Math.abs(p[133].x-p[33].x));
+  const right=(irisR.x-(p[362].x+p[263].x)/2)/Math.max(.001,Math.abs(p[263].x-p[362].x));
+  gazeX=(left+right)/2;
+  const eyeMid=(p[159].y+p[386].y)/2; const pitch=(nose.y-eyeMid);
+  headPitch=faceCalibrated?THREE.MathUtils.clamp((pitch-basePitch)*5.0,-.48,.48):0;
+  const cats=r.faceBlendshapes?.[0]?.categories||[]; const jaw=cats.find(x=>x.categoryName==='jawOpen'); mouthOpen=jaw?jaw.score:0;
+  if(faceCalibrated)statusEl.textContent=mouthOpen>.34?'WAJAH AKTIF · MAJU':'WAJAH AKTIF · BERHENTI';
 }
 function detectHand(){
   if(!landmarker||video.readyState<2)return;
   if(video.currentTime!==lastVideoTime){lastVideoTime=video.currentTime;const result=landmarker.detectForVideo(video,performance.now());const points=result.landmarks?.[0];drawLandmarks(points);
     if(points){const m=palmMetrics(points);smoothX+=(m.x-smoothX)*.22;const depth=(m.size-baseSize)/Math.max(baseSize,.001);smoothDepth+=(depth-smoothDepth)*.18;
+      if(armGroups.length===2){for(let i=0;i<2;i++){const wrist=points[0];armGroups[i].rotation.x=THREE.MathUtils.clamp((wrist.y-.5)*.7,-.35,.35);armGroups[i].rotation.z=THREE.MathUtils.clamp((wrist.x-.5)*(i===0?-.45:.45),-.3,.3);}}
       if(!calibrated)statusEl.textContent='TANGAN TERDETEKSI · TEKAN KALIBRASI';else statusEl.textContent=`TRACKING AKTIF · ${Math.round(m.x*100)}%`;
     }else{handCtx.clearRect(0,0,handCanvas.width,handCanvas.height);statusEl.textContent='TANGAN TIDAK TERLIHAT';}
   }
 }
-function calibrate(){if(!landmarker||video.readyState<2)return;const result=landmarker.detectForVideo(video,performance.now()),p=result.landmarks?.[0];if(!p){statusEl.textContent='TANGAN BELUM TERDETEKSI';return;}const m=palmMetrics(p);baseX=m.x;baseSize=m.size;smoothX=m.x;smoothDepth=0;calibrated=true;statusEl.textContent='KALIBRASI SELESAI';helpEl.textContent='Geser tangan kiri/kanan untuk bergerak menyamping. Besarkan telapak di preview untuk maju; kecilkan untuk mundur. Kembali ke ukuran awal untuk berhenti.';}
-function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.04);detectHand();updateMovement(dt);renderer.render(scene,camera);document.querySelector('#fps').textContent=`${Math.round(1/Math.max(dt,.001))} FPS · MOBILE`;}
+function calibrate(){if(!faceLandmarker||video.readyState<2)return;const r=faceLandmarker.detectForVideo(video,performance.now()),p=r.faceLandmarks?.[0];if(!p){statusEl.textContent='WAJAH BELUM TERDETEKSI';helpEl.textContent='Posisikan wajah menghadap kamera dan coba lagi.';return;}const cats=r.faceBlendshapes?.[0]?.categories||[];const jaw=cats.find(x=>x.categoryName==='jawOpen');baseGaze=((p[468].x-(p[33].x+p[133].x)/2)/Math.max(.001,Math.abs(p[133].x-p[33].x))+(p[473].x-(p[362].x+p[263].x)/2)/Math.max(.001,Math.abs(p[263].x-p[362].x)))/2;basePitch=p[1].y-(p[159].y+p[386].y)/2;gazeX=baseGaze;headPitch=0;mouthOpen=jaw?.score||0;faceCalibrated=true;calibrated=false;statusEl.textContent='KALIBRASI WAJAH SELESAI';helpEl.textContent='Buka mulut untuk maju. Sambil mulut terbuka, lirik kiri/kanan untuk belok. Tutup mulut untuk berhenti. Anggukkan kepala untuk menggerakkan pandangan.';}
+function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.04);detectHand();detectFace();updateMovement(dt);renderer.render(scene,camera);document.querySelector('#fps').textContent=`${Math.round(1/Math.max(dt,.001))} FPS · MOBILE`;}
 document.querySelector('#cameraBtn').addEventListener('click',startCamera);
 document.querySelector('#calibrateBtn').addEventListener('click',calibrate);
-document.querySelector('#touchBtn').addEventListener('click',()=>{mode='touch';calibrated=false;document.querySelector('#touchPad').classList.remove('hidden');statusEl.textContent='MODE SENTUH AKTIF';helpEl.textContent='Gunakan tombol arah di kiri bawah untuk bergerak dan ↶ ↷ untuk melihat.';});
+document.querySelector('#touchBtn').addEventListener('click',()=>{mode='touch';calibrated=false;document.querySelector('#touchPad').classList.remove('hidden');faceCalibrated=false;statusEl.textContent='MODE SENTUH AKTIF';helpEl.textContent='Gunakan tombol arah di kiri bawah untuk bergerak dan ↶ ↷ untuk melihat.';});
 document.querySelectorAll('[data-move]').forEach(b=>{const key=b.dataset.move;const on=e=>{e.preventDefault();touch[key]=true;};const off=e=>{e.preventDefault();touch[key]=false;};b.addEventListener('pointerdown',on);b.addEventListener('pointerup',off);b.addEventListener('pointercancel',off);b.addEventListener('pointerleave',off);});
 addEventListener('resize',()=>{if(!camera||!renderer)return;camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
 initWorld();animate();loading.style.display='none';
