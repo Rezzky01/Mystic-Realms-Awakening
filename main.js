@@ -61,15 +61,38 @@ function drawLandmarks(points){
 function palmMetrics(p){const dx=p[5].x-p[17].x,dy=p[5].y-p[17].y;return {x:(p[0].x+p[5].x+p[17].x)/3,size:Math.hypot(dx,dy)};}
 async function startCamera(){
   try{
-    if(!navigator.mediaDevices?.getUserMedia)throw new Error('Browser tidak mendukung kamera. Gunakan HTTPS di Chrome.');
-    statusEl.textContent='MEMUAT HAND TRACKING...';
-    cameraStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:'user',width:{ideal:640},height:{ideal:480}}}); video.srcObject=cameraStream; await video.play();
+    if(!navigator.mediaDevices?.getUserMedia)throw new Error('Akses kamera tidak tersedia. Pastikan situs dibuka lewat HTTPS dan gunakan Chrome.');
+    statusEl.textContent='MEMBUKA KAMERA...';
+    cameraStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'user'},width:{ideal:480},height:{ideal:360},frameRate:{ideal:24,max:30}}});
+    video.srcObject=cameraStream;
+    await new Promise((resolve,reject)=>{video.onloadedmetadata=resolve;video.onerror=()=>reject(new Error('Video kamera gagal dimuat'));setTimeout(()=>reject(new Error('Kamera terlalu lama merespons')),10000);});
+    await video.play();
+    statusEl.textContent='KAMERA AKTIF · MEMUAT PELACAK...';
+    helpEl.textContent='Kamera sudah aktif. Sedang memuat sistem deteksi wajah dan tangan.';
+  }catch(e){
+    statusEl.textContent='KAMERA GAGAL DIAKTIFKAN';
+    helpEl.textContent=(e.name||'Error')+': '+e.message;
+    console.error('Camera error:',e);
+    return;
+  }
+  try{
+    const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+    faceLandmarker=await FaceLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:'CPU'},runningMode:'VIDEO',numFaces:1,outputFaceBlendshapes:true});
+    statusEl.textContent='KAMERA + DETEKSI WAJAH AKTIF';
+    helpEl.textContent='Hadapkan wajah ke kamera. Tekan KALIBRASI WAJAH saat kepala lurus.';
+  }catch(e){
+    faceLandmarker=null;
+    statusEl.textContent='KAMERA AKTIF · MODEL WAJAH GAGAL';
+    helpEl.textContent='Kamera menyala, tetapi model wajah gagal dimuat: '+e.message+'. Muat ulang halaman dan coba jaringan lain.';
+    console.error('Face model error:',e);
+  }
+  try{
     const vision=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
     landmarker=await HandLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',delegate:'CPU'},runningMode:'VIDEO',numHands:1});
-    faceLandmarker=await FaceLandmarker.createFromOptions(vision,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',delegate:'CPU'},runningMode:'VIDEO',numFaces:1,outputFaceBlendshapes:true});
-    mode='face'; calibrated=false; faceCalibrated=false; document.querySelector('#calibrateBtn').disabled=false; statusEl.textContent='KAMERA AKTIF · HADAP KE KAMERA';
-    helpEl.textContent='Hadapkan wajah ke kamera lalu tekan KALIBRASI. Buka mulut untuk maju; lirik kiri/kanan untuk mengarahkan gerak.';
-  }catch(e){statusEl.textContent='KAMERA GAGAL DIAKTIFKAN';helpEl.textContent=e.message+' · Coba Mode Sentuh.';console.error(e);}
+  }catch(e){landmarker=null;console.warn('Hand model unavailable:',e);}
+  mode='face';calibrated=false;faceCalibrated=false;
+  document.querySelector('#calibrateBtn').disabled=!faceLandmarker;
+  if(!faceLandmarker){statusEl.textContent='KAMERA AKTIF · DETEKSI WAJAH BELUM SIAP';}
 }
 function drawFace(points){
   const w=handCanvas.width=video.videoWidth||320,h=handCanvas.height=video.videoHeight||240;
