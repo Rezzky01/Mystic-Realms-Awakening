@@ -13,7 +13,7 @@ let scene, camera, renderer, clock, landmarker, faceLandmarker;
 let cameraStream = null, lastVideoTime = -1, calibrated = false;
 let baseX = 0.5, baseSize = 0.18, smoothX = 0, smoothDepth = 0;
 let faceCalibrated=false, baseHeadYaw=0, basePitch=0, headYaw=0, headPitch=0, mouthOpen=0, faceSeen=false, lastFaceDetect=0, faceStatusTimer=0;
-let armGroups=[];
+let armGroups=[], latestFacePoints=null, latestHandPoints=null;
 let touch = {forward:false,back:false,left:false,right:false,lookLeft:false,lookRight:false};
 let mode = 'hand', yaw = 0, pitch = 0;
 const player = new THREE.Group();
@@ -52,7 +52,7 @@ function updateMovement(dt){
   player.position.x=THREE.MathUtils.clamp(player.position.x,-28,28); player.position.z=THREE.MathUtils.clamp(player.position.z,-78,8); player.rotation.y=yaw;camera.rotation.x=THREE.MathUtils.clamp(headPitch,-.55,.55);
 }
 function drawLandmarks(points){
-  const w=handCanvas.width=video.videoWidth||320, h=handCanvas.height=video.videoHeight||240; handCtx.clearRect(0,0,w,h); if(!points)return;
+  const w=handCanvas.width=video.videoWidth||320, h=handCanvas.height=video.videoHeight||240; if(!points)return;
   handCtx.fillStyle='#bda5ff'; for(const p of points){handCtx.beginPath();handCtx.arc(p.x*w,p.y*h,Math.max(2,w*.006),0,Math.PI*2);handCtx.fill();}
   handCtx.strokeStyle='#bda5ff';handCtx.lineWidth=2;
   const links=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
@@ -85,7 +85,7 @@ function detectFace(){
   const now=performance.now();if(now-lastFaceDetect<75)return;lastFaceDetect=now;
   const r=faceLandmarker.detectForVideo(video,now),p=r.faceLandmarks?.[0];
   if(!p){faceSeen=false;mouthOpen=0;if(faceCalibrated&&now-faceStatusTimer>500){statusEl.textContent='WAJAH TIDAK TERDETEKSI · HADAPKAN WAJAH';faceStatusTimer=now;}return;}
-  faceSeen=true;drawFace(p);
+  faceSeen=true;latestFacePoints=p;
   const nose=p[1],leftEye=p[33],rightEye=p[263],eyeMidX=(leftEye.x+rightEye.x)/2,eyeWidth=Math.max(.001,Math.abs(rightEye.x-leftEye.x));
   const yawMetric=(nose.x-eyeMidX)/eyeWidth;
   const eyeMidY=(p[159].y+p[386].y)/2,pitchMetric=(nose.y-eyeMidY)/eyeWidth;
@@ -95,15 +95,16 @@ function detectFace(){
 }
 function detectHand(){
   if(!landmarker||video.readyState<2)return;
-  if(video.currentTime!==lastVideoTime){lastVideoTime=video.currentTime;const result=landmarker.detectForVideo(video,performance.now());const points=result.landmarks?.[0];drawLandmarks(points);
+  if(video.currentTime!==lastVideoTime){lastVideoTime=video.currentTime;const result=landmarker.detectForVideo(video,performance.now());const points=result.landmarks?.[0];latestHandPoints=points||null;
     if(points){const m=palmMetrics(points);smoothX+=(m.x-smoothX)*.22;const depth=(m.size-baseSize)/Math.max(baseSize,.001);smoothDepth+=(depth-smoothDepth)*.18;
       if(armGroups.length===2){for(let i=0;i<2;i++){const wrist=points[0];armGroups[i].rotation.x=THREE.MathUtils.clamp((wrist.y-.5)*.7,-.35,.35);armGroups[i].rotation.z=THREE.MathUtils.clamp((wrist.x-.5)*(i===0?-.45:.45),-.3,.3);}}
       if(!faceCalibrated && mode!=='face')statusEl.textContent='TANGAN TERDETEKSI · TEKAN KALIBRASI';
-    }else{if(!faceSeen)handCtx.clearRect(0,0,handCanvas.width,handCanvas.height);}
+    }else{latestHandPoints=null;}
   }
 }
 function calibrate(){if(!faceLandmarker||video.readyState<2)return;const r=faceLandmarker.detectForVideo(video,performance.now()),p=r.faceLandmarks?.[0];if(!p){statusEl.textContent='WAJAH BELUM TERDETEKSI';helpEl.textContent='Pastikan wajah terlihat utuh, cukup cahaya, lalu coba lagi.';return;}const eyeMidX=(p[33].x+p[263].x)/2,eyeWidth=Math.max(.001,Math.abs(p[263].x-p[33].x));baseHeadYaw=(p[1].x-eyeMidX)/eyeWidth;basePitch=(p[1].y-(p[159].y+p[386].y)/2)/eyeWidth;headYaw=baseHeadYaw;headPitch=0;faceCalibrated=true;calibrated=false;mode='face';statusEl.textContent='KALIBRASI WAJAH SELESAI';helpEl.textContent='Buka mulut untuk maju. Menolehkan kepala kiri/kanan untuk mengarahkan karakter. Mulut tertutup = berhenti. Menunduk/mendongak = pandangan ikut bergerak.';}
-function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.04);detectHand();detectFace();updateMovement(dt);renderer.render(scene,camera);document.querySelector('#fps').textContent=`${Math.round(1/Math.max(dt,.001))} FPS · MOBILE`;}
+function drawTrackingOverlay(){const w=handCanvas.width=video.videoWidth||320,h=handCanvas.height=video.videoHeight||240;handCtx.clearRect(0,0,w,h);if(latestFacePoints)drawFace(latestFacePoints);if(latestHandPoints)drawLandmarks(latestHandPoints);}
+function animate(){requestAnimationFrame(animate);const dt=Math.min(clock.getDelta(),.04);detectHand();detectFace();drawTrackingOverlay();updateMovement(dt);renderer.render(scene,camera);document.querySelector('#fps').textContent=`${Math.round(1/Math.max(dt,.001))} FPS · MOBILE`;}
 document.querySelector('#cameraBtn').addEventListener('click',startCamera);
 document.querySelector('#calibrateBtn').addEventListener('click',calibrate);
 document.querySelector('#touchBtn').addEventListener('click',()=>{mode='touch';calibrated=false;document.querySelector('#touchPad').classList.remove('hidden');faceCalibrated=false;statusEl.textContent='MODE SENTUH AKTIF';helpEl.textContent='Gunakan tombol arah di kiri bawah untuk bergerak dan ↶ ↷ untuk melihat.';});
