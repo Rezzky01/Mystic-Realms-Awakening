@@ -1,23 +1,20 @@
 # MYSTIC REALMS: AWAKENING
 
-Browser-based 3D fantasy RPG prototype for Android Chrome.
+A self-contained, mobile-first 3D fantasy action RPG prototype using raw WebGL. No remote game libraries, camera access, or external assets are required.
 
-## Run locally
-
-Serve this folder from an HTTPS host (or localhost). Camera access requires HTTPS or localhost.
+## Run
+Open `index.html` from a static web server or the Patch game window. WebGL must be enabled.
 
 ## Controls
+- Android touch: left virtual joystick moves, drag across the world to turn, CAST launches a magic bolt, DASH evades.
+- Keyboard: WASD moves, mouse turns and casts, Space dashes, Esc pauses.
+- Standard gamepad: left stick moves, right stick turns, bottom face button casts, right face button dashes, Start pauses.
 
-- Allow camera access and place one hand clearly in view.
-- Tap **Calibrate** with your hand in a comfortable neutral position.
-- Move your hand left/right to strafe.
-- Move your hand closer/farther to estimate forward/backward movement (palm-size depth proxy; not true depth sensing).
-- Touch controls are available as fallback.
+## Objective
+Defeat five Corrupted Wraiths. Each defeated enemy grants 10 essence. Avoid touching enemies because they damage the player.
 
-## Current prototype scope
+## Platform note
+Patch browser games cannot access the device camera or microphone. Gesture-based spell casting through camera tracking is therefore not available in this build; touch, keyboard, and gamepad controls are used instead.
 
-This is an early playable foundation: first-person Three.js scene, basic forest/gateway environment, camera preview, MediaPipe hand landmarks, calibration, movement mapping, and touch fallback. NPCs, monsters, quests, spell gestures, and full progression are not implemented yet.
-
-## Android notes
-
-Use Chrome on Android, good lighting, keep the hand fully visible, and stabilize the phone. Performance and camera tracking must be tested on the target device before calling this production-ready.
+## Status
+Early playable prototype. Visuals are procedural low-poly WebGL geometry. Test on the target Android device and a controller before treating it as production-ready.
