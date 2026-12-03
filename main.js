@@ -81,7 +81,7 @@ function detectFace(){
   const right=(irisR.x-(p[362].x+p[263].x)/2)/Math.max(.001,Math.abs(p[263].x-p[362].x));
   gazeX=(left+right)/2;
   const eyeMid=(p[159].y+p[386].y)/2; const pitch=(nose.y-eyeMid);
-  headPitch=faceCalibrated?THREE.MathUtils.clamp((pitch-basePitch)*5.0,-.48,.48):0;
+  headPitch=faceCalibrated?THREE.MathUtils.clamp((basePitch-pitch)*5.0,-.48,.48):0;
   const cats=r.faceBlendshapes?.[0]?.categories||[]; const jaw=cats.find(x=>x.categoryName==='jawOpen'); mouthOpen=jaw?jaw.score:0;
   if(faceCalibrated)statusEl.textContent=mouthOpen>.34?'WAJAH AKTIF · MAJU':'WAJAH AKTIF · BERHENTI';
 }
